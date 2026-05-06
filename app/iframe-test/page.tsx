@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
+import { useState, useRef } from "react";
 
 const APPS = [
   { label: "Twitter / X", scheme: "twitter://" },
@@ -11,64 +11,83 @@ const APPS = [
   { label: "Slack", scheme: "slack://" },
 ];
 
-type Result = "checking" | "installed" | "not_installed" | "error";
+type Result = "checking" | "installed" | "not_installed";
 
 export default function IframeTest() {
   const [results, setResults] = useState<Record<string, Result>>({});
   const [log, setLog] = useState<string[]>([]);
-  const iframeRef = useRef<HTMLIFrameElement>(null);
   const [busy, setBusy] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
 
   const addLog = (msg: string) =>
     setLog((prev) => [...prev, `${new Date().toLocaleTimeString()}: ${msg}`]);
-
-  // Listen for postMessage from iframe
-  useEffect(() => {
-    const handler = (e: MessageEvent) => {
-      if (e.data?.type === "detect-result") {
-        addLog(`iframe result: ${e.data.scheme} → ${e.data.status}`);
-        if (e.data.scheme) {
-          setResults((prev) => ({ ...prev, [e.data.scheme]: e.data.status }));
-        }
-        setBusy(false);
-      }
-    };
-    window.addEventListener("message", handler);
-    return () => window.removeEventListener("message", handler);
-  }, []);
 
   const check = (scheme: string) => {
     if (busy) return;
     setBusy(true);
     setResults((prev) => ({ ...prev, [scheme]: "checking" }));
-    addLog(`Checking ${scheme} via iframe...`);
+    addLog(`Checking ${scheme}...`);
 
-    // Load the detect page inside the hidden iframe
-    if (iframeRef.current) {
-      iframeRef.current.src = `/detect?scheme=${encodeURIComponent(scheme)}`;
-    }
+    let resolved = false;
 
-    // Fallback timeout in case iframe never responds
-    setTimeout(() => {
+    const done = (result: "installed" | "not_installed") => {
+      if (resolved) return;
+      resolved = true;
+      cleanup();
+      addLog(`Result: ${scheme} → ${result}`);
+      setResults((prev) => ({ ...prev, [scheme]: result }));
       setBusy(false);
-      setResults((prev) => {
-        if (prev[scheme] === "checking") {
-          addLog(`Fallback timeout for ${scheme} — no response from iframe`);
-          return { ...prev, [scheme]: "not_installed" };
-        }
-        return prev;
-      });
-    }, 4000);
+    };
+
+    const onVisChange = () => {
+      if (document.hidden) {
+        addLog("visibilitychange: hidden");
+        done("installed");
+      }
+    };
+    const onBlur = () => {
+      addLog("blur event fired");
+      done("installed");
+    };
+
+    document.addEventListener("visibilitychange", onVisChange);
+    window.addEventListener("blur", onBlur);
+
+    const timer = setTimeout(() => {
+      addLog("Timeout — no app response");
+      done("not_installed");
+    }, 2500);
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisChange);
+      window.removeEventListener("blur", onBlur);
+    };
+
+    // Technique: set iframe.src directly to the scheme (no sandbox)
+    // The detection listeners stay on the parent page
+    const iframe = document.createElement("iframe");
+    iframe.style.display = "none";
+    iframe.style.width = "0";
+    iframe.style.height = "0";
+    iframe.src = scheme;
+    document.body.appendChild(iframe);
+    addLog(`Created iframe with src=${scheme}`);
+
+    setTimeout(() => {
+      iframe.remove();
+      addLog("Removed iframe");
+    }, 3000);
   };
 
   return (
-    <div style={{ minHeight: "100vh", background: "#0a0a0a", color: "white", padding: 24 }}>
+    <div ref={containerRef} style={{ minHeight: "100vh", background: "#0a0a0a", color: "white", padding: 24 }}>
       <div style={{ maxWidth: 400, margin: "0 auto" }}>
         <h1 style={{ fontSize: 24, fontWeight: "bold", marginBottom: 8 }}>
           Iframe Deep Link Test
         </h1>
         <p style={{ color: "#888", fontSize: 14, marginBottom: 24 }}>
-          Detection runs inside a hidden iframe. Tap to test.
+          Sets iframe.src directly to the URL scheme. Detection listeners on parent page.
         </p>
 
         {APPS.map(({ label, scheme }) => {
@@ -93,11 +112,6 @@ export default function IframeTest() {
             bgColor = "rgba(239,68,68,0.1)";
             statusText = "Not Found";
             statusColor = "#f87171";
-          } else if (status === "error") {
-            borderColor = "#666";
-            bgColor = "#111";
-            statusText = "Error";
-            statusColor = "#999";
           }
 
           return (
@@ -151,13 +165,6 @@ export default function IframeTest() {
             ))
           )}
         </div>
-
-        {/* Hidden iframe */}
-        <iframe
-          ref={iframeRef}
-          style={{ display: "none", width: 0, height: 0 }}
-          sandbox="allow-scripts allow-same-origin allow-top-navigation"
-        />
       </div>
     </div>
   );
